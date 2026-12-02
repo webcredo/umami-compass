@@ -10,6 +10,7 @@ export const TOOLSETS = [
   "revenue",
   "replay",
   "heatmaps",
+  "realtime",
 ] as const;
 export type Toolset = (typeof TOOLSETS)[number];
 

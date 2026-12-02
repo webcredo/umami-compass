@@ -71,7 +71,7 @@
           "description": "Comma-separated toolsets or all",
           "isRequired": false,
           "default": "core,insights",
-          "placeholder": "core,insights,events,sessions,performance,reports,revenue,replay,heatmaps"
+          "placeholder": "core,insights,events,sessions,performance,reports,revenue,replay,heatmaps,realtime"
         },
         {
           "name": "UMAMI_MAX_RESPONSE_BYTES",

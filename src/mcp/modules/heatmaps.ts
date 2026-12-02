@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UmamiError } from "../../api/errors.js";
 import type { HeatmapReportRequest } from "../../api/types.js";
 import { parseTimeRange } from "../../time.js";
 import { describeRecorderDataStatus, recorderDataStatusShape } from "../recorder-status.js";
@@ -14,7 +15,9 @@ import {
 import type { ToolModule } from "../tool-module.js";
 
 const heatmapOutputSchema = {
-  data: recordOutputSchema.data.extend(recorderDataStatusShape).passthrough(),
+  data: recordOutputSchema.data
+    .extend({ ...recorderDataStatusShape, device: z.enum(["mobile", "desktop"]).optional() })
+    .passthrough(),
   ...resultMetaOutputSchema,
 };
 
@@ -91,12 +94,18 @@ export const heatmapsModule: ToolModule = {
       {
         title: "Get an Umami heatmap",
         description:
-          "Get Umami 3.2 click or scroll heatmap data. Successful responses state whether data is available and why an authorized result is empty. Omit urlPath to list pages; provide it for bounded detail.",
+          "Read click coordinates or scroll-depth buckets. Omit urlPath to list pages; provide it for bounded detail. Run the same request for device mobile and desktop to compare them. Successful responses distinguish empty results from access errors.",
         inputSchema: {
           websiteId: uuidSchema,
           start: timeSchema,
           end: timeSchema,
           mode: z.enum(["click", "scroll"]).default("click"),
+          device: z
+            .enum(["mobile", "desktop"])
+            .optional()
+            .describe(
+              "Mobile phones or desktop computers including laptops. Tablets are separate. Use filters.device for exact Umami categories.",
+            ),
           urlPath: z.string().min(1).max(500).optional(),
           maxPoints: z.number().int().min(1).max(1_000).default(500),
           maxBuckets: z.number().int().min(1).max(1_000).default(200),
@@ -106,22 +115,53 @@ export const heatmapsModule: ToolModule = {
         outputSchema: heatmapOutputSchema,
         annotations: READ_ONLY_ANNOTATIONS,
       },
-      ({ websiteId, start, end, mode, urlPath, maxPoints, maxBuckets, maxPages, filters }, extra) =>
+      (
+        { websiteId, start, end, mode, device, urlPath, maxPoints, maxBuckets, maxPages, filters },
+        extra,
+      ) =>
         runTool(
           async () => {
             const { startAt, endAt } = parseTimeRange(start, end, config.maxRangeDays);
-            const body: HeatmapReportRequest = {
-              websiteId,
-              type: "heatmap",
-              parameters: {
-                startDate: new Date(startAt).toISOString(),
-                endDate: new Date(endAt).toISOString(),
-                mode,
-                ...(urlPath === undefined ? {} : { urlPath }),
-              },
-              filters: reportFilters(filters),
-            };
-            const result = requireRecord(await client.getHeatmapReport(body, extra.signal));
+            if (
+              device &&
+              (filters?.device !== undefined || filters?.match === "any" || filters?.segment)
+            ) {
+              throw new UmamiError(
+                "VALIDATION_ERROR",
+                "Heatmap device cannot be combined with filters.device, filters.match=any, or filters.segment.",
+              );
+            }
+            const scopedFilters = reportFilters(
+              device
+                ? { ...filters, device: device === "desktop" ? "eq.desktop,laptop" : "eq.mobile" }
+                : filters,
+            );
+            let rawResult: unknown;
+            try {
+              rawResult = await client.get(
+                `websites/${encodeURIComponent(websiteId)}/heatmaps`,
+                { ...scopedFilters, startAt, endAt, mode, urlPath },
+                extra.signal,
+              );
+            } catch (error) {
+              // Older Umami versions only expose the POST report. It also avoids proxy URL limits.
+              if (!(error instanceof UmamiError && [404, 405, 414].includes(error.status ?? 0))) {
+                throw error;
+              }
+              const body: HeatmapReportRequest = {
+                websiteId,
+                type: "heatmap",
+                parameters: {
+                  startDate: new Date(startAt).toISOString(),
+                  endDate: new Date(endAt).toISOString(),
+                  mode,
+                  ...(urlPath === undefined ? {} : { urlPath }),
+                },
+                filters: scopedFilters,
+              };
+              rawResult = await client.getHeatmapReport(body, extra.signal);
+            }
+            const result = requireRecord(rawResult);
             const status = await describeRecorderDataStatus(
               client,
               websiteId,
@@ -136,6 +176,7 @@ export const heatmapsModule: ToolModule = {
                 unknown
               >),
               ...status,
+              ...(device === undefined ? {} : { device }),
             };
           },
           { websiteId, range: { start, end } },

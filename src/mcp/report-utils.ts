@@ -1,5 +1,5 @@
 import { UmamiError } from "../api/errors.js";
-import type { PagedResponse } from "../api/types.js";
+import type { PagedResponse, Query } from "../api/types.js";
 import type { TimeInput } from "../time.js";
 import { parseTimeRange } from "../time.js";
 import { serializeFilters } from "./schemas.js";
@@ -16,9 +16,7 @@ export function reportDateRange(
   };
 }
 
-export function reportFilters(
-  filters: Record<string, unknown> | undefined,
-): Record<string, unknown> {
+export function reportFilters(filters: Record<string, unknown> | undefined): Query {
   const { excludeBounce, ...rest } = serializeFilters(filters);
   return {
     ...rest,

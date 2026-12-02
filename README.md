@@ -21,7 +21,7 @@ Version `0.6.0` is the current source release. See [Compatibility](#compatibilit
 Existing Umami MCP servers each cover part of the problem, but our July 2026 review found gaps around Umami 3.2 response correctness, Cloud authentication, safety boundaries, or extensibility. Umami Compass sets a higher, testable quality bar:
 
 - Correct auth for both products: `x-umami-api-key` for Umami Cloud and Bearer/login auth for self-hosted instances.
-- Umami 3.2-aware responses, including both `pageviews` and `sessions`, Core Web Vitals, funnels, journeys, attribution, retention, revenue, bounded heatmaps, and replay metadata.
+- Umami 3.2-aware responses, including both `pageviews` and `sessions`, Core Web Vitals, funnels, journeys, attribution, retention, revenue, bounded heatmaps, real-time activity, and replay metadata.
 - Read-only by construction: every tool declares MCP safety annotations; no create, update, delete, raw HTML, or arbitrary URL tool exists.
 - Defense in depth: fixed upstream origin, HTTPS policy, website and team allowlists, range/page/response-byte caps, request timeout, cancellation propagation, and redacted errors.
 - Decision-ready insights: bounded traffic and performance portfolio overviews, traffic-change evidence, release-impact analysis, tracking-health audits, and website resolution without arbitrary API access.
@@ -91,7 +91,7 @@ Do not commit real credentials. Prefer a dedicated view-only Umami account and t
 
 ## Tools
 
-The least-privilege default enables `core,insights`: eight primitive aggregate tools plus seven decision-ready aggregate workflows. Row-level events, sessions, replay, heatmaps, and other more sensitive modules remain opt-in.
+The least-privilege default enables `core,insights`: eight primitive aggregate tools plus seven decision-ready aggregate workflows. Row-level events, sessions, replay, heatmaps, and real-time activity remain opt-in.
 
 | Toolset | Tools | Default |
 | --- | --- | --- |
@@ -103,9 +103,18 @@ The least-privilege default enables `core,insights`: eight primitive aggregate t
 | `reports` | Saved reports and segments plus goal, funnel, journey, retention, UTM, attribution, and multi-field breakdown reports | No |
 | `revenue` | `get_revenue_stats`, `get_revenue_metrics` | No |
 | `replay` | `list_replays` (metadata only; never raw rrweb payloads) | No |
-| `heatmaps` | `get_heatmap` (click/scroll pages and bounded detail points) | No |
+| `heatmaps` | `get_heatmap` (click coordinates and scroll-depth buckets, filterable by device) | No |
+| `realtime` | `get_realtime_activity` (recent pages, referrers, pageviews, and custom events) | No |
 
-Set `UMAMI_TOOLSETS=all` or a comma-separated subset. The default has 15 aggregate tools and `all` has 43. Multi-website insights are bounded to 50 websites with four concurrent website workers. High-cardinality report, performance, heatmap, channel fan-out, and activity results carry explicit limits and truncation metadata.
+Set `UMAMI_TOOLSETS=all` or a comma-separated subset. The default has 15 aggregate tools and `all` has 44. Multi-website insights are bounded to 50 websites with four concurrent website workers. High-cardinality report, performance, heatmap, channel fan-out, and activity results carry explicit limits and truncation metadata.
+
+### Heatmaps and real-time activity
+
+Set `UMAMI_TOOLSETS=core,insights,heatmaps,realtime` to enable both tools alongside the defaults. The Umami identity needs authenticated read access to each website, for example through a view-only team membership. Heatmap collection must be enabled separately on the website for Umami to collect click and scroll data. An authorized empty heatmap response includes the reason when Compass can determine it.
+
+Call `get_heatmap` with `mode: "click"` for click coordinates or `mode: "scroll"` for depth buckets. Omit `urlPath` to find recorded pages, then pass the exact path for details. Umami caps page discovery at 100 pages. Compare phones and desktop computers by running the same request with `device: "mobile"` and `device: "desktop"`. The desktop group includes laptops. Use `filters.device` for exact Umami categories such as tablets. The tool uses the [website heatmap endpoint](https://docs.umami.is/docs/api-reference/get-website-heatmaps) and falls back to the read-only Umami 3.2 report on older instances or when a proxy rejects a long URL.
+
+`get_realtime_activity` returns the [Umami real-time snapshot](https://docs.umami.is/docs/api-reference/get-realtime) for approximately the last 30 minutes. Page and referrer counts cover pageviews and custom events in up to 100 recent upstream activity records. `upstreamCustomEventCount` counts custom events in those same records. The view and visitor totals cover the full window. `limit` bounds each of the three returned lists. Activity rows include the timestamp, path, referring domain, and custom event name when present. Session IDs and event properties are omitted. Use `get_active_visitors` for the current visitor count.
 
 `get_event_property_values` groups occurrences of one custom property for a named event and date range. For example, query `eventName: "checkout"` and `propertyName: "plan"`, with `path: "/pricing"` to restrict the counts to that page. Pass `path: ""` if Umami stores the homepage as an empty path. Counts preserve empty strings and null values. Umami can return null when a value was too large to store. Umami caps results at 100 values and Compass flags a potentially incomplete result when that cap is reached. Custom properties can contain sensitive values, so grant the optional `events` toolset only to authorized clients.
 
@@ -172,7 +181,7 @@ Authentication variables have no default. Configure only one of the three modes 
 - `UMAMI_API_URL` — exact API root; takes the place of `UMAMI_URL`. No default.
 - `UMAMI_WEBSITE_IDS` — comma-separated website UUID allowlist. Defaults to every site visible directly or through a team membership.
 - `UMAMI_TEAM_IDS` — comma-separated strict team UUID allowlist for discovery and direct website/report access; at most 25 IDs. User-owned websites are excluded while it is set, and `UMAMI_WEBSITE_IDS` is intersected when both are configured.
-- `UMAMI_TOOLSETS` — comma-separated toolsets or `all`. Available values are `core`, `insights`, `events`, `sessions`, `performance`, `reports`, `revenue`, `replay`, and `heatmaps`. Defaults to `core,insights`.
+- `UMAMI_TOOLSETS` — comma-separated toolsets or `all`. Available values are `core`, `insights`, `events`, `sessions`, `performance`, `reports`, `revenue`, `replay`, `heatmaps`, and `realtime`. Defaults to `core,insights`.
 
 ### Safety limits
 
@@ -314,9 +323,9 @@ Verify with `gemini mcp list` or `/mcp`. See the official [Gemini CLI MCP guide]
 
 - Run `npx --yes --prefer-online umami-compass@latest --version` first; Node.js 22+ is required.
 - After a package update, restart the MCP server so the client requests the new tool list. A client still showing an old or empty list may also need its cached tools cleared.
-- `401` means the credential or auth mode is wrong; `403` can mean the Umami account lacks permission for that website section.
+- `401` can indicate invalid credentials or an Umami website access denial. `403` indicates an access restriction.
 - For self-hosted local development, `http://localhost:3000` is allowed. Other plain HTTP origins require the explicit unsafe opt-in.
-- Start with the default toolsets. Enable `performance`, `reports`, `revenue`, `replay`, or `heatmaps` only as needed.
+- Start with the default toolsets. Enable `performance`, `reports`, `revenue`, `replay`, `heatmaps`, or `realtime` only as needed.
 - Enable `events` or `sessions` only when the client needs row-level data and the Umami identity is allowed to expose it.
 
 ## Architecture
@@ -325,7 +334,7 @@ Verify with `gemini mcp list` or `/mcp`. See the official [Gemini CLI MCP guide]
 flowchart LR
   Client["MCP client"] -->|stdio / JSON-RPC| Server["MCP server"]
   Server --> Policy["Module + access policy"]
-  Policy --> Modules["Core / Events / Sessions / Performance / Reports / Revenue / Replay / Heatmaps"]
+  Policy --> Modules["Core / Events / Sessions / Performance / Reports / Revenue / Replay / Heatmaps / Realtime"]
   Modules --> API["Typed, fixed-origin Umami client"]
   API -->|"API key / Bearer / lazy login"| Umami["Umami Cloud or self-hosted 3.2+"]
 ```

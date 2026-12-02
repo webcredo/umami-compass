@@ -21,9 +21,13 @@ afterEach(async () => {
   );
 });
 
-async function connect(fetchMock: Fetch, toolsets = "core,events,sessions") {
+async function connect(
+  fetchMock: Fetch,
+  toolsets = "core,events,sessions",
+  scope: { UMAMI_TEAM_IDS?: string; UMAMI_WEBSITE_IDS?: string } = {},
+) {
   const server = createServer({
-    config: loadConfig({ UMAMI_API_KEY: "test-key", UMAMI_TOOLSETS: toolsets }),
+    config: loadConfig({ UMAMI_API_KEY: "test-key", UMAMI_TOOLSETS: toolsets, ...scope }),
     fetch: fetchMock,
   });
   const client = new Client({ name: "umami-compass-test", version: "1.0.0" });
@@ -66,7 +70,7 @@ describe("Umami Compass MCP server", () => {
     const client = await connect(vi.fn<Fetch>(), "all");
     const result = await client.listTools();
 
-    expect(result.tools).toHaveLength(43);
+    expect(result.tools).toHaveLength(44);
     expect(result.tools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
     expect(
       result.tools.some((tool) => /^(create|update|delete|reset|share|save|send)_/.test(tool.name)),
@@ -402,6 +406,8 @@ describe("Umami Compass MCP server", () => {
         start: "2026-07-01",
         end: "2026-07-02",
         urlPath: "/pricing",
+        device: "desktop",
+        filters: { country: "IL" },
         maxPoints: 2,
         maxBuckets: 2,
         maxPages: 1,
@@ -412,6 +418,7 @@ describe("Umami Compass MCP server", () => {
       data: {
         accessStatus: "authorized",
         dataStatus: "available",
+        device: "desktop",
         points: points.slice(0, 2),
         pointsTruncated: true,
         totalPoints: 4,
@@ -426,6 +433,211 @@ describe("Umami Compass MCP server", () => {
       },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [input, init] = fetchMock.mock.calls[0] ?? [];
+    const url = requestUrl(input as Parameters<Fetch>[0]);
+    expect(init?.method).toBe("GET");
+    expect(url.pathname).toBe(`/v1/websites/${WEBSITE_ID}/heatmaps`);
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      country: "IL",
+      device: "eq.desktop,laptop",
+      startAt: String(Date.parse("2026-07-01T00:00:00.000Z")),
+      endAt: String(Date.parse("2026-07-02T23:59:59.999Z")),
+      mode: "click",
+      urlPath: "/pricing",
+    });
+  });
+
+  it.each([404, 405, 414])("keeps the mobile scope when heatmap GET returns %s", async (status) => {
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(new Response(null, { status }))
+      .mockResolvedValueOnce(
+        Response.json({
+          pages: [],
+          points: [],
+          scroll: { buckets: [{ depth: 80, sessions: 2 }], totalSessions: 2 },
+        }),
+      );
+    const client = await connect(fetchMock, "heatmaps");
+    const result = await client.callTool({
+      name: "get_heatmap",
+      arguments: {
+        websiteId: WEBSITE_ID,
+        start: "2026-07-01",
+        end: "2026-07-02",
+        mode: "scroll",
+        urlPath: "/pricing",
+        device: "mobile",
+      },
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      data: { device: "mobile", scroll: { buckets: [{ depth: 80, sessions: 2 }] } },
+      meta: { dataStatus: "available" },
+    });
+    const [input, init] = fetchMock.mock.calls[1] ?? [];
+    expect(requestUrl(input as Parameters<Fetch>[0]).pathname).toBe("/v1/reports/heatmap");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      websiteId: WEBSITE_ID,
+      type: "heatmap",
+      parameters: {
+        startDate: "2026-07-01T00:00:00.000Z",
+        endDate: "2026-07-02T23:59:59.999Z",
+        mode: "scroll",
+        urlPath: "/pricing",
+      },
+      filters: { device: "eq.mobile" },
+    });
+  });
+
+  it("rejects ambiguous device combinations and propagates an upstream access denial", async () => {
+    const fetchMock = vi.fn<Fetch>().mockResolvedValue(new Response(null, { status: 403 }));
+    const client = await connect(fetchMock, "heatmaps");
+    const args = { websiteId: WEBSITE_ID, start: "2026-07-01", end: "2026-07-02" };
+    const invalid = await client.callTool({
+      name: "get_heatmap",
+      arguments: { ...args, device: "mobile", filters: { match: "any", country: "IL" } },
+    });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.content).toEqual([
+      expect.objectContaining({ text: expect.stringContaining("VALIDATION_ERROR") }),
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const denied = await client.callTool({ name: "get_heatmap", arguments: args });
+    expect(denied.isError).toBe(true);
+    expect(denied.content).toEqual([
+      expect.objectContaining({ text: expect.stringContaining("FORBIDDEN") }),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds and projects real-time pages, referrers, and the activity log", async () => {
+    const recent = {
+      createdAt: "2026-12-02T12:00:00.000Z",
+      urlPath: "/pricing",
+      referrerDomain: "constructor",
+      eventName: "purchase",
+      sessionId: "visitor-session-id",
+      eventData: { email: "private" },
+    };
+    const older = {
+      ...recent,
+      createdAt: "2026-12-02T11:59:00.000Z",
+      urlPath: "",
+      eventName: null,
+    };
+    const fetchMock = vi.fn<Fetch>().mockResolvedValue(
+      Response.json({
+        timestamp: Date.parse(recent.createdAt),
+        totals: { views: 2, visitors: 1, events: 1, countries: 1 },
+        urls: { "/pricing": 1 },
+        referrers: { "search.example": 1, constructor: "invalid count" },
+        events: [
+          { __type: "session", ...recent },
+          { __type: "event", ...recent },
+          { __type: "pageview", ...older },
+          { __type: "pageview", ...older, referrerDomain: "search.example" },
+        ],
+      }),
+    );
+    const client = await connect(fetchMock, "realtime");
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
+      "get_realtime_activity",
+    ]);
+
+    const result = await client.callTool({
+      name: "get_realtime_activity",
+      arguments: { websiteId: WEBSITE_ID, limit: 1 },
+    });
+    expect(result.structuredContent).toMatchObject({
+      data: {
+        asOf: Date.parse(recent.createdAt),
+        windowMinutes: 30,
+        totals: { views: 2, visitors: 1 },
+        pages: [{ path: "", count: 2 }],
+        referrers: [{ domain: "constructor", count: 2 }],
+        activity: [
+          {
+            type: "event",
+            createdAt: recent.createdAt,
+            urlPath: "/pricing",
+            referrerDomain: "constructor",
+            eventName: "purchase",
+          },
+        ],
+        upstreamActivityCount: 3,
+        upstreamCustomEventCount: 1,
+        upstreamActivityLimitReached: false,
+      },
+      meta: {
+        websiteId: WEBSITE_ID,
+        dataStatus: "available",
+        responseTruncated: false,
+        sectionsTruncated: ["activity", "pages", "referrers"],
+        truncated: true,
+      },
+    });
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toMatch(/visitor-session-id|eventData|private/);
+    const [input, init] = fetchMock.mock.calls[0] ?? [];
+    expect(requestUrl(input as Parameters<Fetch>[0]).pathname).toBe(`/v1/realtime/${WEBSITE_ID}`);
+    expect(init?.method).toBe("GET");
+  });
+
+  it("distinguishes empty real-time activity from a possibly capped response", async () => {
+    const snapshot = {
+      timestamp: 1,
+      totals: { views: 0, visitors: 0, events: 0 },
+      urls: {},
+      referrers: {},
+      events: [],
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json(snapshot))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...snapshot,
+          events: Array.from({ length: 100 }, () => ({
+            __type: "pageview",
+            createdAt: 1,
+            referrerDomain: "",
+          })),
+        }),
+      );
+    const client = await connect(fetchMock, "realtime");
+    const request = {
+      name: "get_realtime_activity",
+      arguments: { websiteId: WEBSITE_ID, limit: 100 },
+    };
+
+    expect((await client.callTool(request)).structuredContent).toMatchObject({
+      meta: { dataStatus: "empty", emptyReason: "no_recent_activity", truncated: false },
+    });
+    expect((await client.callTool(request)).structuredContent).toMatchObject({
+      data: { upstreamActivityLimitReached: true, referrers: [] },
+      meta: { dataStatus: "available", responseTruncated: true, sectionsTruncated: [] },
+    });
+  });
+
+  it("enforces the website and team scopes before fetching real-time activity", async () => {
+    const otherId = "4c253b22-6cca-42a3-a18f-81415db959d3";
+    const fetchMock = vi.fn<Fetch>(async () =>
+      Response.json({ data: [], count: 0, page: 1, pageSize: 100 }),
+    );
+    const request = { name: "get_realtime_activity", arguments: { websiteId: WEBSITE_ID } };
+    const websiteClient = await connect(fetchMock, "realtime", { UMAMI_WEBSITE_IDS: otherId });
+    expect((await websiteClient.callTool(request)).isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const teamClient = await connect(fetchMock, "realtime", { UMAMI_TEAM_IDS: otherId });
+    expect((await teamClient.callTool(request)).isError).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(requestUrl(fetchMock.mock.calls[0]?.[0] as Parameters<Fetch>[0]).pathname).toBe(
+      `/v1/teams/${otherId}/websites`,
+    );
   });
 
   it("explains authorized empty heatmap results", async () => {

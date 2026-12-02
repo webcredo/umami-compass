@@ -8,6 +8,7 @@ import { eventsModule } from "./mcp/modules/events.js";
 import { heatmapsModule } from "./mcp/modules/heatmaps.js";
 import { insightsModule } from "./mcp/modules/insights.js";
 import { performanceModule } from "./mcp/modules/performance.js";
+import { realtimeModule } from "./mcp/modules/realtime.js";
 import { replayModule } from "./mcp/modules/replay.js";
 import { reportsModule } from "./mcp/modules/reports.js";
 import { revenueModule } from "./mcp/modules/revenue.js";
@@ -32,6 +33,7 @@ export const BUILTIN_MODULES: readonly ToolModule[] = [
   revenueModule,
   replayModule,
   heatmapsModule,
+  realtimeModule,
 ];
 
 export interface CreateServerOptions {
