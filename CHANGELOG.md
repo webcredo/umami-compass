@@ -4,6 +4,15 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- Add the opt-in read-only `get_realtime_activity` tool for recent pages, referring domains, pageviews, and custom events.
+- Add mobile and desktop filters to `get_heatmap`, including laptops in the desktop group.
+
+### Changed
+
+- Prefer Umami's website heatmap endpoint, with a fallback to the read-only Umami 3.2 report for older instances.
+
 ## [0.6.0] - 2026-11-25
 
 ### Added

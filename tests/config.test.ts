@@ -44,6 +44,7 @@ describe("loadConfig", () => {
       "revenue",
       "replay",
       "heatmaps",
+      "realtime",
     ]);
     expect(config.websiteIds).toEqual(new Set([WEBSITE_ID]));
   });
